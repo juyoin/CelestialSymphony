@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en" class="bg-black text-white">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CelestialSymphony • Music of the Spheres</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: 'Inter', system-ui, sans-serif; }
+    canvas { image-rendering: crisp-edges; }
+  </style>
+</head>
+<body class="flex h-screen overflow-hidden">
+  <!-- Sidebar -->
+  <div class="w-72 bg-zinc-950 border-r border-zinc-800 p-6 flex flex-col">
+    <h1 class="text-3xl font-bold tracking-tighter mb-2">CELESTIAL</h1>
+    <p class="text-emerald-400 text-sm mb-8">SYMPHONY</p>
+
+    <div class="space-y-6 flex-1">
+      <div>
+        <label class="text-xs uppercase tracking-widest text-zinc-500 block mb-2">Time Scale</label>
+        <input id="timeSlider" type="range" min="0.1" max="50" step="0.1" value="1" class="w-full accent-emerald-500">
+        <div class="flex justify-between text-xs text-zinc-400 mt-1">
+          <span>0.1×</span><span id="timeValue" class="font-mono">1.0×</span><span>50×</span>
+        </div>
+      </div>
+
+      <div class="flex gap-3">
+        <button onclick="addRandomPlanet()"
+                class="flex-1 bg-emerald-600 hover:bg-emerald-500 transition px-6 py-3 rounded-2xl font-medium text-sm">
+          ✨ New Planet
+        </button>
+        <button onclick="resetSystem()"
+                class="flex-1 bg-zinc-800 hover:bg-zinc-700 transition px-6 py-3 rounded-2xl font-medium text-sm">
+          Reset Cosmos
+        </button>
+      </div>
+
+      <div id="planetList" class="text-xs space-y-1 max-h-80 overflow-auto"></div>
+    </div>
+
+    <div class="text-[10px] text-zinc-500 mt-auto pt-8">
+      Drag planets to change orbits • Kepler + Web Audio in perfect harmony
+    </div>
+  </div>
+
+  <!-- Canvas -->
+  <div class="flex-1 relative">
+    <canvas id="canvas" class="absolute inset-0"></canvas>
+
+    <div id="info" class="absolute bottom-6 left-1/2 -translate-x-1/2 bg-black/70 backdrop-blur-xl px-6 py-3 rounded-3xl text-sm font-mono flex items-center gap-4 border border-emerald-900">
+      <div>Planets: <span id="count" class="text-emerald-400">0</span></div>
+      <div class="w-px h-4 bg-zinc-700"></div>
+      <div>Press <span class="text-emerald-400">R</span> to randomize</div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('canvas')
+    const ctx = canvas.getContext('2d')
+    let W, H, CX, CY
+
+    const G = 2800
+    const SUN_MASS = 1800
+    const FIXED_DT = 0.018
+    let accumulator = 0
+    let lastTime = 0
+    let timeScale = 1
+
+    let planets = []
+    let stars = []
+    let audioCtx
+    let selected = null
+    let isDragging = false
+
+    class Planet {
+      constructor(x, y, vx, vy, size, hue) {
+        this.x = x; this.y = y
+        this.vx = vx; this.vy = vy
+        this.size = size
+        this.hue = hue
+        this.trail = []
+        this.osc = null
+        this.gain = null
+      }
+    }
+
+    function resize() {
+      W = canvas.width = window.innerWidth - 288
+      H = canvas.height = window.innerHeight
+      CX = W / 2
+      CY = H / 2
+    }
+
+    function initAudio() {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)()
+    }
+
+    function createAudio(planet) {
+      if (!audioCtx) return
+      planet.osc = audioCtx.createOscillator()
+      planet.osc.type = 'sine'
+      planet.gain = audioCtx.createGain()
+      planet.gain.gain.value = 0.08
+      planet.osc.connect(planet.gain).connect(audioCtx.destination)
+      planet.osc.start()
+    }
+
+    function updateAudio(planet) {
+      if (!planet.osc) return
+      const r = Math.hypot(planet.x, planet.y)
+      if (r < 30) return
+
+      const vTang = Math.hypot(planet.vx, planet.vy)
+      const omega = vTang / r
+      const freq = 65 + omega * 4200   // sweet spot after tuning
+
+      planet.osc.frequency.setTargetAtTime(Math.max(40, Math.min(2200, freq)), audioCtx.currentTime, 0.07)
+
+      const energy = (planet.vx * planet.vx + planet.vy * planet.vy) * 0.0008
+      planet.gain.gain.setTargetAtTime(Math.min(0.35, 0.07 + energy), audioCtx.currentTime, 0.1)
+    }
+
+    function addPlanet(x, y, vx, vy, size = 11, hue = Math.random()*360) {
+      const p = new Planet(x - CX, y - CY, vx, vy, size, hue)
+      createAudio(p)
+      planets.push(p)
+      updatePlanetList()
+      return p
+    }
+
+    function addRandomPlanet() {
+      const angle = Math.random() * Math.PI * 2
+      const r = 120 + Math.random() * 220
+      const x = Math.cos(angle) * r
+      const y = Math.sin(angle) * r
+      const circularSpeed = Math.sqrt(G * SUN_MASS / r) * 0.92
+      const vx = -Math.sin(angle) * circularSpeed
+      const vy =  Math.cos(angle) * circularSpeed
+      addPlanet(CX + x, CY + y, vx * (0.6 + Math.random()), vy * (0.6 + Math.random()), 8 + Math.random() * 13)
+    }
+
+    function updatePhysics(dt) {
+      for (let p of planets) {
+        const dx = -p.x
+        const dy = -p.y
+        const distSq = dx*dx + dy*dy
+        if (distSq < 900) continue // eaten by sun
+
+        const dist = Math.sqrt(distSq)
+        const force = G * SUN_MASS / distSq
+        const ax = force * dx / dist
+        const ay = force * dy / dist
+
+        p.vx += ax * dt
+        p.vy += ay * dt
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+
+        // trail
+        p.trail.push({x: p.x, y: p.y})
+        if (p.trail.length > 180) p.trail.shift()
+
+        updateAudio(p)
+      }
+    }
+
+    function render() {
+      ctx.fillStyle = 'rgb(3,3,5)'
+      ctx.fillRect(0, 0, W, H)
+
+      // static stars
+      ctx.fillStyle = 'white'
+      for (let s of stars) {
+        ctx.globalAlpha = 0.6 + Math.sin(Date.now()/800 + s.x) * 0.4
+        ctx.fillRect(CX + s.x, CY + s.y, s.size, s.size)
+      }
+      ctx.globalAlpha = 1
+
+      // Sun
+      ctx.shadowBlur = 80
+      ctx.shadowColor = '#facc15'
+      ctx.fillStyle = '#facc15'
+      ctx.beginPath()
+      ctx.arc(CX, CY, 26, 0, Math.PI*2)
+      ctx.fill()
+      ctx.shadowBlur = 0
+
+      // Planets + trails
+      for (let p of planets) {
+        // trail
+        ctx.shadowBlur = 0
+        ctx.strokeStyle = `hsla(${p.hue}, 88%, 72%, 0.25)`
+        ctx.lineWidth = 1.5
+        ctx.beginPath()
+        ctx.moveTo(CX + p.trail[0].x, CY + p.trail[0].y)
+        for (let i = 1; i < p.trail.length; i++) {
+          ctx.lineTo(CX + p.trail[i].x, CY + p.trail[i].y)
+        }
+        ctx.stroke()
+
+        // planet glow
+        ctx.shadowBlur = 35
+        ctx.shadowColor = `hsl(${p.hue}, 95%, 78%)`
+        ctx.fillStyle = `hsl(${p.hue}, 95%, 78%)`
+        ctx.beginPath()
+        ctx.arc(CX + p.x, CY + p.y, p.size, 0, Math.PI*2)
+        ctx.fill()
+
+        // core
+        ctx.shadowBlur = 0
+        ctx.fillStyle = '#fff'
+        ctx.beginPath()
+        ctx.arc(CX + p.x, CY + p.y, p.size * 0.45, 0, Math.PI*2)
+        ctx.fill()
+      }
+    }
+
+    function loop(ts) {
+      if (!lastTime) lastTime = ts
+      const delta = (ts - lastTime) / 1000
+      lastTime = ts
+
+      accumulator += delta * timeScale
+      while (accumulator >= FIXED_DT) {
+        updatePhysics(FIXED_DT)
+        accumulator -= FIXED_DT
+      }
+
+      render()
+      document.getElementById('count').textContent = planets.length
+
+      requestAnimationFrame(loop)
+    }
+
+    function updatePlanetList() {
+      const list = document.getElementById('planetList')
+      list.innerHTML = ''
+      planets.forEach((p, i) => {
+        const el = document.createElement('div')
+        el.className = 'flex items-center gap-3 bg-zinc-900/70 hover:bg-zinc-800 rounded-2xl px-4 py-3 cursor-pointer group'
+        el.innerHTML = `
+          <div class="w-3 h-3 rounded-full" style="background:hsl(${p.hue},95%,75%)"></div>
+          <span class="flex-1 font-mono text-xs">P${i+1}</span>
+          <button onclick="event.stopImmediatePropagation(); removePlanet(${i});"
+                  class="opacity-0 group-hover:opacity-100 text-red-400 text-xl leading-none">×</button>
+        `
+        el.onclick = () => { /* solo later if you want */ }
+        list.appendChild(el)
+      })
+    }
+
+    window.removePlanet = (i) => {
+      const p = planets[i]
+      if (p.osc) { p.osc.stop(); p.osc.disconnect() }
+      planets.splice(i, 1)
+      updatePlanetList()
+    }
+
+    window.resetSystem = () => {
+      planets.forEach(p => { if(p.osc) p.osc.stop() })
+      planets = []
+      // seed beautiful starting system
+      addPlanet(CX + 140, CY, 0, 38, 11, 210)   // inner hot
+      addPlanet(CX + 260, CY, 0, 27, 15, 30)
+      addPlanet(CX - 380, CY, 0, -19, 22, 270)
+      addPlanet(CX + 520, CY, 0, 14, 18, 340)
+      updatePlanetList()
+    }
+
+    window.addRandomPlanet = addRandomPlanet
+
+    // Mouse / touch interaction
+    function getWorldPos(e) {
+      const rect = canvas.getBoundingClientRect()
+      return {
+        x: e.clientX - rect.left - CX,
+        y: e.clientY - rect.top - CY
+      }
+    }
+
+    canvas.addEventListener('pointerdown', e => {
+      if (!audioCtx) initAudio()
+      if (audioCtx.state === 'suspended') audioCtx.resume()
+
+      const pos = getWorldPos(e)
+      selected = null
+
+      for (let i = planets.length - 1; i >= 0; i--) {
+        const p = planets[i]
+        if (Math.hypot(p.x - pos.x, p.y - pos.y) < p.size + 18) {
+          selected = p
+          isDragging = true
+          return
+        }
+      }
+
+      // spawn new planet with zero initial velocity (will fall in beautifully)
+      const p = addPlanet(e.clientX, e.clientY, 0, 0, 10 + Math.random() * 12)
+      selected = p
+      isDragging = true
+    })
+
+    canvas.addEventListener('pointermove', e => {
+      if (!selected || !isDragging) return
+      const pos = getWorldPos(e)
+      const dx = pos.x - selected.x
+      const dy = pos.y - selected.y
+      const force = 0.018
+      selected.vx = dx * force
+      selected.vy = dy * force
+    })
+
+    canvas.addEventListener('pointerup', () => {
+      isDragging = false
+      selected = null
+    })
+
+    // Keyboard
+    document.addEventListener('keydown', e => {
+      if (e.key === 'r' || e.key === 'R') resetSystem()
+      if (e.key === '+' || e.key === '=') timeScale = Math.min(50, timeScale + 0.5)
+      if (e.key === '-') timeScale = Math.max(0.1, timeScale - 0.5)
+    })
+
+    // Tailwind + UI listeners
+    document.getElementById('timeSlider').addEventListener('input', e => {
+      timeScale = parseFloat(e.target.value)
+      document.getElementById('timeValue').textContent = timeScale.toFixed(1) + '×'
+    })
+
+    // Bootstrap
+    window.onload = () => {
+      resize()
+      window.addEventListener('resize', resize)
+
+      // background stars
+      for (let i = 0; i < 420; i++) {
+        stars.push({
+          x: Math.random() * W - CX,
+          y: Math.random() * H - CY,
+          size: Math.random() * 2.2 + 0.6
+        })
+      }
+
+      resetSystem()
+
+      requestAnimationFrame(loop)
+    }
+  </script>
+</body>
+</html>
